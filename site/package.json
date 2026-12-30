@@ -1,0 +1,12 @@
+{
+  "name": "albumin-site",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "@fontsource-variable/archivo": "6.0.2",
+    "@fontsource/commit-mono": "6.0.2",
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}

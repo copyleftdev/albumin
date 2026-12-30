@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Albumin: the carrier protein for Blood packages</title>
+<meta name="description" content="A package registry for the Blood language that lives in a GitHub repository. It pins your release to a commit, tests it and lists it.">
+<meta name="theme-color" content="#f0c23c">
+<link rel="canonical" href="https://copyleftdev.github.io/albumin/">
+<meta property="og:title" content="Albumin: the carrier protein for Blood packages">
+<meta property="og:description" content="A package registry for the Blood language that lives in a GitHub repository.">
+<meta property="og:image" content="https://copyleftdev.github.io/albumin/og.jpg">
+<meta property="og:url" content="https://copyleftdev.github.io/albumin/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<a class="skip" href="#registry">Skip to the registry</a>
+<header class="bar">
+  <a class="mark" href="#top" aria-label="Albumin, top of page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c4 5.4 7 9 7 13a7 7 0 0 1-14 0c0-4 3-7.6 7-13z"/><circle cx="12" cy="15" r="3"/></svg>albumin</a>
+  <nav aria-label="Page">
+    <a href="#registry">Registry</a>
+    <a href="#list">List a package</a>
+    <a href="#limits">What a pass means</a>
+    <a class="gh" href="https://github.com/copyleftdev/albumin">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+<div class="story">
+  <div class="stage" aria-hidden="true">
+    <canvas id="scene"></canvas>
+    <svg id="leads"></svg><div id="tags"></div>
+    <ol class="steps"><li>Carrier</li><li>Pin</li><li>Crossmatch</li><li>Permissions</li><li>Hold</li><li>Carry</li></ol>
+  </div>
+  <div class="chapters">
+    <section class="ch first"><div class="txt">
+      <h1>The carrier protein for <em>Blood</em></h1>
+      <p>Albumin is a package registry for the <a href="https://blood-lang.org">Blood language</a>. It finds your release, tests it and lists it. The whole registry lives in one GitHub repository.</p>
+      <p class="acts"><a class="btn" href="#list">List a package</a><a class="btn quiet" href="#registry">See the registry</a></p>
+    </div></section>
+    <section class="ch"><div class="txt">
+      <h2>A tag can move. A commit can’t.</h2>
+      <p>Push a version tag and Albumin pins the exact commit behind it. If the tag moves later, nothing changes. If a stranger takes over your repository’s name, nothing of theirs is pinned, because Albumin checks GitHub’s permanent ID.</p>
+      <p class="fact" data-live="commit"></p>
+    </div></section>
+    <section class="ch"><div class="txt">
+      <h2>Mixed first, in&nbsp;isolation</h2>
+      <p>A blood bank mixes a sample before a transfusion to see if it reacts. Albumin does the same with your release: it runs <code>blood check</code> and <code>blood test</code> on a throwaway machine that has no permissions, no secrets and no cache. Every new Blood version means a new crossmatch.</p>
+      <p class="fact" data-live="evidence"></p>
+    </div></section>
+    <section class="ch"><div class="txt">
+      <h2>It knows what a package wants before running&nbsp;it</h2>
+      <p>Blood makes a package declare what it touches, from files to the network. Albumin reads that list, dependencies included, and compares it with the last version. If a release asks for anything new, a person reviews it first.</p>
+      <ul class="caps" aria-label="Permissions a Blood package can ask for"></ul>
+    </div></section>
+    <section class="ch"><div class="txt">
+      <h2>Then everything slows down for 72&nbsp;hours</h2>
+      <p>That gives an author time to notice a stolen account before anyone can install what the thief released.</p>
+      <p class="clock" data-live="clock"></p>
+    </div></section>
+    <section class="ch"><div class="txt">
+      <h2>Carried by tools you already&nbsp;have</h2>
+      <p>There is no new package manager. Users run an ordinary <code>blood pkg add</code>, fixed to the commit that was tested.</p>
+      <pre class="fact"><code>blood pkg add github:<i>owner/repo</i>@<i>commit</i> --name=<i>mylib</i></code></pre>
+    </div></section>
+    <div class="ch tail"></div>
+  </div>
+</div>
+
+<section id="registry" class="registry">
+  <div class="wrap">
+    <h2>In the registry</h2>
+    <p class="lead">Every package is one JSON file in the repository. These labels are drawn from those files as you read this.</p>
+    <div id="labels" aria-live="polite"><p class="note">Reading the index from GitHub…</p></div>
+    <noscript><p class="note">The labels need JavaScript. The same list is in <a href="https://github.com/copyleftdev/albumin/blob/main/PACKAGES.md">PACKAGES.md</a>.</p></noscript>
+  </div>
+</section>
+
+<section id="list" class="list">
+  <div class="wrap">
+    <h2>List your package</h2>
+    <ol class="how">
+      <li><h3>Say yes with a file</h3><p>Put <code>.albumin</code> next to <code>package.blood</code>. The name must match.</p><pre><code>{ "name": "mylib" }</code></pre></li>
+      <li><h3>Make it findable</h3><p>Add this topic to your public GitHub repository.</p><pre><code>blood-albumin</code></pre></li>
+      <li><h3>Push a version tag</h3><p>The hourly job does the rest.</p><pre><code>git tag v1.0.0 && git push origin v1.0.0</code></pre></li>
+    </ol>
+    <p class="after">You can also <a href="https://github.com/copyleftdev/albumin#check-it-yourself-first">run the same tests in your own repository</a>, and get a warning in any pull request that asks users for more permissions.</p>
+  </div>
+</section>
+
+<section id="limits" class="limits">
+  <div class="wrap two">
+    <div>
+      <h2>A pass is not a&nbsp;promise</h2>
+      <p>It means a package passed its own tests. Malicious code can do that too, so read what you install. Blood is an early pre-alpha and Albumin started in December 2026.</p>
+      <p><a href="https://github.com/copyleftdev/albumin/blob/main/spec/v2/THREATS.md">Read the threat model</a></p>
+    </div>
+    <dl>
+      <div><dt>The design</dt><dd><b data-n="3271620">3,271,620</b> states of the TLA+ model searched, with no broken promise</dd></div>
+      <div><dt>The code</dt><dd><b data-n="156880">156,880</b> states of a small registry reached by the real Blood code, all of them checked</dd></div>
+      <div><dt>The checks</dt><dd><b data-n="9">9</b> deliberate mistakes put into the rules, and every one was caught</dd></div>
+    </dl>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p class="big">Blood carries the program. Albumin carries the packages.</p>
+    <p>The molecule is human serum albumin, drawn from crystal structures <a href="https://www.rcsb.org/structure/1AO6">1AO6</a> (empty) and <a href="https://www.rcsb.org/structure/1E7I">1E7I</a> (loaded). Its change of shape is the measured one. The outlined style follows David Goodsell’s molecular paintings.</p>
+    <p>An independent project, not affiliated with the makers of Blood. Written in Blood. <a href="https://github.com/copyleftdev/albumin">Source</a>, MIT or Apache-2.0.</p>
+  </div>
+</footer>
+</body>
+</html>

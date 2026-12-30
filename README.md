@@ -2,7 +2,7 @@
 
 A thin package registry for [Blood](https://blood-lang.org) that lives in a GitHub repository. Albumin is the protein that carries almost everything in blood. This carries packages.
 
-There is no server and no new package manager. The index is JSON files in this repository, GitHub Actions does the work, and users install with an ordinary `blood pkg add` line fixed to the commit that was tested. [PACKAGES.md](PACKAGES.md) lists what is on offer.
+There is no server and no new package manager. The index is JSON files in this repository, GitHub Actions does the work, and users install with an ordinary `blood pkg add` line fixed to the commit that was tested. [PACKAGES.md](PACKAGES.md) lists what is on offer, and [the website](https://copyleftdev.github.io/albumin/) shows it.
 
 > A listed package has passed its own tests. That does not make it safe: malicious code can pass its own tests too.
 
@@ -80,6 +80,8 @@ When a new Blood comes out, run `.github/add-toolchain.sh VERSION` and merge the
 | `src/audit.blood` | The promises, written separately from the rules |
 | `src/model_tests.blood` | Runs the real rules through every reachable state of a small registry |
 | `e2e.sh` | The real program on real Git repositories, including a lost race and a stolen name |
+
+The website is in `site/`. `npm ci && npm run build` there writes it to `docs/`, which GitHub Pages serves. It has no server and only reads the public index.
 
 ```sh
 blood check && blood lint && blood test
