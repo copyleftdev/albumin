@@ -13,7 +13,13 @@
       "permissions": [],
       "approved": [],
       "yanked": false,
-      "evidence": [],
+      "evidence": [
+        {
+          "toolchain": "0.0.28",
+          "verdict": "Pass",
+          "url": "https://github.com/copyleftdev/albumin/actions/runs/52838063805/job/163564538067"
+        }
+      ],
       "listing": null
     }
   ]
