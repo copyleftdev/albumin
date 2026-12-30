@@ -5,6 +5,8 @@
 name: crossmatch
 on: workflow_call
 permissions: {}
+# Package code must not be able to plant a file that another workflow later restores and trusts.
+cache-mode: none
 
 jobs:
   # Runs the package's code, so it gets nothing worth stealing.
@@ -15,7 +17,7 @@ jobs:
     env:
       BLOOD_TOOLCHAIN: local # ignore a compiler version pinned by the package
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -37,7 +39,7 @@ jobs:
     timeout-minutes: 15
     permissions: {}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}

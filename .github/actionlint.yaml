@@ -3,3 +3,6 @@ paths:
   .github/workflows/crossmatch.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined'
+  .github/workflows/*.yml:
+    ignore:
+      - 'unexpected key "cache-mode"'

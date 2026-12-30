@@ -6,6 +6,8 @@ on:
 # Overlap is safe (a rejected push starts again), but it wastes work.
 concurrency: { group: index }
 permissions: {}
+# Strangers' code runs here, so no job may read or write a cache.
+cache-mode: none
 
 jobs:
   pin:
@@ -17,13 +19,14 @@ jobs:
       sha256: ${{ steps.plan.outputs.sha256 }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ github.ref_name }}", fetch-depth: 0 }
       - run: .github/setup.sh
       - name: Discover
         continue-on-error: true
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: albumin discover --push
+        # GitHub often refuses the first search from a shared runner and asks for a wait of up to a minute.
+        run: albumin discover --push || { sleep 70; albumin discover --push; }
       - name: Pin
         env: { GH_TOKEN: "${{ github.token }}" }
         run: albumin pin --push
@@ -82,7 +85,7 @@ jobs:
     timeout-minutes: 20
     permissions: { contents: write, actions: read }
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ github.ref_name }}", fetch-depth: 0 }
       - run: .github/setup.sh
       - name: Settle

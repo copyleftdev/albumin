@@ -53,6 +53,7 @@ This is the new risk. Once many repositories call our workflow, **we become a ta
 | A1 | Someone takes over the Albumin repository and changes the workflow everyone calls | Authors pin a full commit, not `@v1`. No secrets are asked for, and the docs warn against `secrets: inherit`. The workflow asks for as little permission as it can |
 | A2 | A package's malicious dependency uses the author's GitHub token | The job that runs package code has `permissions: {}` and no secrets. Signing is a separate job that never runs package code |
 | A3 | Test code leaves something behind for the signing job | No shared cache, artifact or workspace. The signing job reads only whether the test job succeeded |
+| A7 | **Cache poisoning.** Test code on the main branch plants a file in the author's build cache, and a release workflow with more rights restores it. `permissions: {}` does not stop this | `cache-mode: none` on every job. Found in the first trial on GitHub |
 | A4 | Pull requests from forks run with the author's rights | Use `pull_request`, never `pull_request_target` |
 | A5 | An action we depend on is compromised | Only GitHub's own actions, each pinned to a commit |
 | A6 | Blood's install script is replaced | The install script is not used. The archive's hash must match `.github/toolchains`. **Built** |
