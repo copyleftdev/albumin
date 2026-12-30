@@ -6,6 +6,8 @@ on:
 # Overlap is safe (a rejected push starts again), but it wastes work.
 concurrency: { group: index }
 permissions: {}
+# Strangers' code runs here, so no job may read or write a cache.
+cache-mode: none
 
 jobs:
   pin:

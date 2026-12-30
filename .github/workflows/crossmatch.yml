@@ -5,6 +5,8 @@
 name: crossmatch
 on: workflow_call
 permissions: {}
+# Package code must not be able to plant a file that another workflow later restores and trusts.
+cache-mode: none
 
 jobs:
   # Runs the package's code, so it gets nothing worth stealing.
