@@ -14,7 +14,8 @@ has() { grep -qF -- "$2" <<<"$1" || { echo "$1"; die "$3"; }; ok "$3"; }
 
 # A stand-in for GitHub's API: `gh api repos/OWNER/REPO --jq .id` prints the file ids/OWNER/REPO.
 mkdir -p "$work/bin" "$work/ids/demo"
-printf '#!/bin/sh\n[ "$1" = api ] && exec cat "%s/ids/${2#repos/}"\nexit 1\n' "$work" > "$work/bin/gh"; chmod +x "$work/bin/gh"
+# A repository search prints the file ids/topic.
+printf '#!/bin/sh\ncase "$*" in *search/repositories*) exec cat "%s/ids/topic";; esac\n[ "$1" = api ] && exec cat "%s/ids/${2#repos/}"\nexit 1\n' "$work" "$work" > "$work/bin/gh"; chmod +x "$work/bin/gh"
 export PATH="$work/bin:$PATH"
 echo 101 > "$work/ids/demo/clean"; echo 102 > "$work/ids/demo/net"
 
@@ -86,7 +87,16 @@ has "$out" "skipped demo/clean" "nothing is pinned when the ID cannot be checked
 release demo/clean clean 1.3.0 ".Net, .Fs"
 has "$("$a" preview demo/clean "$(git -C "$work/hub/demo/clean" rev-parse HEAD)")" "- Adds Fs (files), Net (the network) since 1.2.0." "preview tells the author what a release adds"
 
-has "$("$a" verify HEAD~2)" "ok: 2 packages" "verify accepts the history"
+# Found by topic: a package, a repository without .albumin, and demo/clean again under a new name.
+release demo/found found 1.0.0 ""; release demo/quiet quiet 1.0.0 ""; cp -r "$work/hub/demo/clean" "$work/hub/demo/renamed"
+git -C "$work/hub/demo/quiet" rm -q .albumin; git -C "$work/hub/demo/quiet" commit -qm "no consent"
+echo 101 > "$work/ids/demo/clean"; echo 101 > "$work/ids/demo/renamed"; echo 103 > "$work/ids/demo/found"; echo 104 > "$work/ids/demo/quiet"
+printf 'demo/%s\n' clean found quiet renamed > "$work/ids/topic"
+out=$("$a" discover --push 2>&1); has "$out" "added demo/found" "discover adds a package with the topic"
+[ -e index/demo/quiet.json ] && die "added without consent"; has "$out" "skipped demo/quiet" "the topic alone is not consent"
+has "$out" "already in the index as demo/clean" "a renamed repository is not added twice"
+
+has "$("$a" verify HEAD~2)" "ok: 3 packages" "verify accepts the history"
 sed -i 's/"yanked": true/"yanked": false/' index/demo/clean.json
 has "$("$a" verify HEAD 2>&1 || true)" "yank undone" "verify rejects a hand edit"
 echo "// local" >> .gitignore

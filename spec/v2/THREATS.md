@@ -42,7 +42,7 @@ Covers the registry and author workflow as built, and signed results (v2), which
 | T10 | Signed pass that is not true | The registry's own result wins, and spot checks are unannounced. Not prevented, see R2 | any pass is enough |
 | T11 | Jobs race, or a job undoes a yank | A rejected push starts again and never rebases | rebase and push |
 | T12 | Pull request rewrites the index or weakens the check | `albumin verify`, built from the base branch | none, covered by tests |
-| T13 | Flooding with repositories or tags | At most 5 pins per package per run and 50 tests per run. Many small repositories can still crowd the queue | not modelled |
+| T13 | Flooding with repositories or tags | At most 5 pins per package per run and 50 tests per run. Many small repositories can still crowd the queue, and GitHub's topic search returns at most 1,000, so a flood of fake topics could hide real packages. They can still be added by pull request | not modelled |
 
 ### Against authors who use the workflow
 

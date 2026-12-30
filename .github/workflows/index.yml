@@ -25,8 +25,7 @@ jobs:
       - name: Discover
         continue-on-error: true
         env: { GH_TOKEN: "${{ github.token }}" }
-        # GitHub often refuses the first search from a shared runner and asks for a wait of up to a minute.
-        run: albumin discover --push || { sleep 70; albumin discover --push; }
+        run: albumin discover --push
       - name: Pin
         env: { GH_TOKEN: "${{ github.token }}" }
         run: albumin pin --push
