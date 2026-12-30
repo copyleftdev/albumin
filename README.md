@@ -15,9 +15,10 @@ There is no server and no new package manager. The index is JSON files in this r
    ```
 
    `name` must match `package.blood`. The rest is optional.
-2. Push a version tag such as `v1.0.0`.
+2. Add the topic `blood-albumin` to the repository, under **About** on its GitHub page.
+3. Push a version tag such as `v1.0.0`.
 
-The hourly job looks for `.albumin` files with GitHub's code search, which can take a long time to notice a new repository. To be sure, open a pull request made with `albumin add you/mylib`.
+The hourly job looks for the topic and then reads the file. The topic only helps it find you: without the file, nothing is listed. You can also skip the topic and open a pull request made with `albumin add you/mylib`.
 
 Then each release is:
 

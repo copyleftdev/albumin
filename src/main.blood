@@ -12,7 +12,7 @@ priv const USAGE: str = """
 usage: albumin COMMAND
 
 For the scheduled jobs:
-  discover [--push]                       add repositories that have a .albumin file
+  discover [--push]                       add repositories with the topic blood-albumin and a .albumin file
   pin [--push]                            fix new release tags to their commits
   plan TOOLCHAIN                          print the crossmatches that are due, as a job matrix
   settle TOOLCHAIN JOBS [--push]          record results from JOBS, then list what is ready
@@ -48,14 +48,21 @@ priv fn add_repo(repo: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     if !is_repo(repo) { fail Refused { why: "'$repo' is not owner/repo" } }
     if exists(path_of(repo))? { fail Refused { why: "$repo is already in the index" } }
     let d = read_dotfile(repo, remote_head(repo)?)?
-    save(Package { repo: repo.clone(), repo_id: remote_id(repo)?, name: d.name.clone(), category: d.category.clone(), contact: d.contact.clone(), opted_out: false, releases: [] })?
+    let id = remote_id(repo)?
+    // A renamed repository must not become a second package without the first one's yanks.
+    for p in load_all()? {
+        if p.repo_id == id { fail Refused { why: "it is already in the index as ${p.repo}" } }
+    }
+    save(Package { repo: repo.clone(), repo_id: id, name: d.name.clone(), category: d.category.clone(), contact: d.contact.clone(), opted_out: false, releases: [] })?
     "added $repo"
 }
 
+/// The topic only makes a repository easy to find. The `.albumin` file is the author's consent.
 priv fn discover() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused } {
-    let o = run("gh", ["api", "-X", "GET", "search/code", "-f", "q=filename:.albumin path:/", "-f", "per_page=100", "--jq", ".items[] | select(.path == \".albumin\") | .repository.full_name"], "")?
+    let o = run("gh", ["api", "-X", "GET", "--paginate", "search/repositories", "-f", "q=topic:blood-albumin", "-f", "per_page=100", "--jq", ".items[].full_name"], "")?
     if !succeeded(o) { fail Refused { why: "gh: ${o.stderr.trim()}" } }
     let done: Vec<str> = []
+    std.sys.Stdio.eprintln("found ${o.stdout.trim().lines().len()} with the topic")
     for repo in o.stdout.lines() {
         if !is_repo(repo) || exists(path_of(repo))? { continue }
         done.push(add_repo(repo) catch { Refused { why } => { std.sys.Stdio.eprintln("skipped $repo: $why"); continue } })
