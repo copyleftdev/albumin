@@ -5,5 +5,16 @@
   "category": "testing",
   "contact": "",
   "opted_out": false,
-  "releases": []
+  "releases": [
+    {
+      "version": "1.0.0",
+      "commit": "61b0038a268c5fd5a5eadb3cba88d3533ddd6589",
+      "pinned_at": 1798664099,
+      "permissions": [],
+      "approved": [],
+      "yanked": false,
+      "evidence": [],
+      "listing": null
+    }
+  ]
 }
