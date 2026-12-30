@@ -17,7 +17,7 @@ There is no server and no new package manager. The index is JSON files in this r
    `name` must match `package.blood`. The rest is optional.
 2. Push a version tag such as `v1.0.0`.
 
-The hourly job looks for `.albumin` files with GitHub's code search. To be sure, open a pull request made with `albumin add you/mylib`.
+The hourly job looks for `.albumin` files with GitHub's code search, which can take a long time to notice a new repository. To be sure, open a pull request made with `albumin add you/mylib`.
 
 Then each release is:
 
@@ -63,7 +63,7 @@ People make these changes in pull requests. `check.yml` runs `albumin verify`, w
 ## Set it up
 
 1. Push this to a public GitHub repository and allow Actions to run.
-2. Protect the default branch: pull requests need a review and the `index` check. Let GitHub Actions bypass this, because the hourly job pushes to the branch.
+2. Protect the default branch from force pushes and deletion, so that history cannot be rewritten. In an organization, also require a review and the `index` check, and let GitHub Actions bypass that, because the hourly job pushes to the branch. A personal repository does not allow this bypass, so there it is up to you to merge only what has passed `index`.
 3. Run the `index` workflow once by hand.
 
 Anyone who can push to the branch, or change the workflows, can change the registry.
