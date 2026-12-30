@@ -92,3 +92,7 @@ The code differs from the spec in one way. A result is stored as soon as it arri
 - Only packages in the root of a repository, with `vX.Y.Z` tags.
 - One result per release and Blood version. If a flaky test fails, publish a new version or wait for the next Blood release.
 - At most 50 crossmatches an hour.
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
