@@ -1,0 +1,24 @@
+namespace albumin
+
+priv const V1: str = "1111111111111111111111111111111111111111"
+priv const V2: str = "2222222222222222222222222222222222222222"
+priv const HEAD: str = "3333333333333333333333333333333333333333"
+
+test "a tagged commit is compared with the release below it, an untagged one with the newest" {
+    let tags = parse_tags("$V1\trefs/tags/v1.0.0\n$V2\trefs/tags/v1.1.0\n")
+    assert last_release(tags, V1).is_none()
+    assert (last_release(tags, V2).map { move t => t.version } ?? "") == "1.0.0"
+    assert (last_release(tags, HEAD).map { move t => t.version } ?? "") == "1.1.0"
+}
+
+test "the report names what was added and dropped" {
+    let s = preview("lib", ["Fs", "Net"], .Some(Before { version: "1.0.0", permissions: ["Env", "Fs"] }))
+    assert s.contains("- Adds Net (the network) since 1.0.0.")
+    assert s.contains("- No longer asks for Env (environment variables).")
+}
+
+test "no change and a first release read differently" {
+    assert !preview("lib", ["Net"], .Some(Before { version: "1.0.0", permissions: ["Net"] })).contains("- Adds")
+    assert preview("lib", ["Net"], .None).contains("- Adds Net (the network) and there is no earlier release")
+    assert preview("lib", [], .None).contains("no permissions")
+}

@@ -1,0 +1,86 @@
+/// Checks on the index itself: `broken` for one snapshot and `extends` for a change.
+///
+/// They read the raw records and do not call the rules in `core.blood`, so a mistake there cannot
+/// hide itself. `albumin verify` runs them on every pull request.
+namespace albumin
+
+/// The first promise `p` breaks, or `.None`. `wait` is the waiting period in seconds.
+pub fn Package.broken(p: Package, wait: u64) -> Option<str> {
+    if p.repo_id == 0 { return .Some("${p.repo}: no repository ID") }
+    for i in 0..p.releases.len() {
+        let r = p.releases[i]
+        let id = "${p.repo} ${r.version}"
+        if parse_version(r.version).is_none() { return .Some("$id: not an X.Y.Z version") }
+        if !is_commit(r.commit) { return .Some("$id: the pin is not a full commit hash") }
+        for j in 0..i {
+            if p.releases[j].version == r.version { return .Some("$id: pinned twice") }
+        }
+        for a in 0..r.evidence.len() {
+            for b in 0..a {
+                if r.evidence[a].toolchain == r.evidence[b].toolchain { return .Some("$id: two results for one toolchain") }
+            }
+        }
+        let .Some(l) = r.listing else { continue }
+        if l.commit != r.commit { return .Some("$id: lists a commit that was not pinned") }
+        if l.permissions != r.permissions { return .Some("$id: lists permissions that were not read from the pin") }
+        if l.listed_at < r.pinned_at || l.listed_at - r.pinned_at < wait { return .Some("$id: listed before its waiting period ended") }
+        let passed = false
+        for e in r.evidence {
+            if e.verdict == .Pass { passed = true }
+        }
+        if !passed { return .Some("$id: listed without a passing crossmatch") }
+        // Added permissions need an approval of this very commit.
+        let base: Vec<str> = []
+        if !l.compared_with.is_empty() {
+            let found = false
+            for b in p.releases {
+                if b.version == l.compared_with && b.listing.is_some() && is_lower(b.version, r.version) {
+                    base = b.permissions.clone()
+                    found = true
+                }
+            }
+            if !found { return .Some("$id: compared with ${l.compared_with}, which is not a lower listed version") }
+        }
+        for perm in l.permissions {
+            if !base.contains(perm) && !r.approved.contains(r.commit) { return .Some("$id: added $perm without an approval") }
+        }
+    }
+    .None
+}
+
+/// What `new` rewrote or dropped from `old`, or `.None` if it only added to it.
+pub fn Package.rewrites(new: Package, old: Package) -> Option<str> {
+    if new.repo != old.repo || new.repo_id != old.repo_id || new.name != old.name { return .Some("${old.repo}: its name or ID was changed") }
+    if old.opted_out && !new.opted_out { return .Some("${old.repo}: opt-out undone") }
+    if new.releases.len() < old.releases.len() { return .Some("${old.repo}: a release was removed") }
+    for i in 0..old.releases.len() {
+        let o = old.releases[i]
+        let n = new.releases[i]
+        let id = "${old.repo} ${o.version}"
+        if n.version != o.version || n.commit != o.commit || n.pinned_at != o.pinned_at || n.permissions != o.permissions {
+            return .Some("$id: the pin was changed")
+        }
+        if o.yanked && !n.yanked { return .Some("$id: yank undone") }
+        if o.listing.is_some() && n.listing != o.listing { return .Some("$id: the listing was changed") }
+        if n.approved.len() < o.approved.len() || n.evidence.len() < o.evidence.len() { return .Some("$id: a record was removed") }
+        for k in 0..o.approved.len() {
+            if n.approved[k] != o.approved[k] { return .Some("$id: an approval was changed") }
+        }
+        for k in 0..o.evidence.len() {
+            if n.evidence[k] != o.evidence[k] { return .Some("$id: evidence was changed") }
+        }
+        // S7: a new listing is compared with the nearest lower version on offer. One change can list
+        // several releases in turn, so a nearer one listed along the way is fine too.
+        if o.listing.is_none() && n.listing is .Some(l) {
+            if o.yanked || old.opted_out { return .Some("$id: listed after a yank or an opt-out") }
+            for b in old.releases {
+                if b.listing.is_none() || !is_lower(b.version, o.version) { continue }
+                if b.yanked && b.version == l.compared_with { return .Some("$id: compared with a yanked version") }
+                if !b.yanked && (l.compared_with.is_empty() || is_lower(l.compared_with, b.version)) {
+                    return .Some("$id: compared with '${l.compared_with}', but ${b.version} is nearer")
+                }
+            }
+        }
+    }
+    .None
+}

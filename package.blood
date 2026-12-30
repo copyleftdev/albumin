@@ -1,0 +1,9 @@
+/// Albumin: a thin package registry for Blood that lives in a GitHub repository.
+Package {
+    name: "albumin"
+    version: "0.1.0"
+    src: "src"
+    entry: "albumin.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

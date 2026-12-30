@@ -1,0 +1,321 @@
+/// The `albumin` command. See README.md.
+namespace albumin
+
+/// New releases wait three days, so there is time to notice one pushed with a stolen account.
+/// Lowering this is safe. Raising it makes `verify` reject older listings.
+pub const WAIT_SECONDS: u64 = 259_200
+/// Crossmatches per run. GitHub allows at most 256 jobs in a matrix.
+priv const MAX_JOBS: u64 = 50
+priv const MAX_PUSHES: u64 = 5
+
+priv const USAGE: str = """
+usage: albumin COMMAND
+
+For the scheduled jobs:
+  discover [--push]                       add repositories that have a .albumin file
+  pin [--push]                            fix new release tags to their commits
+  plan TOOLCHAIN                          print the crossmatches that are due, as a job matrix
+  settle TOOLCHAIN JOBS [--push]          record results from JOBS, then list what is ready
+  verify [REF]                            check the index, and that it only adds to the one at REF
+
+For authors (used by crossmatch.yml):
+  preview OWNER/REPO COMMIT               print what the registry will see in COMMIT
+
+For people:
+  add OWNER/REPO                          add one repository
+  status [OWNER/REPO]                     show where each release stands
+  approve OWNER/REPO VERSION COMMIT       allow the permissions added by the commit you reviewed
+  yank OWNER/REPO VERSION                 withdraw a release for good
+  opt-out OWNER/REPO                      stop new listings for good
+
+--push commits the change and pushes it. If someone else pushed first, it starts again from their index.
+"""
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { Refused } {
+    std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot write output: $kind" } }
+}
+
+priv fn now_seconds() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { (ns / 1_000_000_000).to_u64() }
+}
+
+// ---- What the scheduled jobs do. Each returns a line per change. ----
+
+priv enum Job { Discover, Pin, Settle { toolchain: str, jobs: str } }
+
+priv fn add_repo(repo: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    if !is_repo(repo) { fail Refused { why: "'$repo' is not owner/repo" } }
+    if exists(path_of(repo))? { fail Refused { why: "$repo is already in the index" } }
+    let d = read_dotfile(repo, remote_head(repo)?)?
+    save(Package { repo: repo.clone(), repo_id: remote_id(repo)?, name: d.name.clone(), category: d.category.clone(), contact: d.contact.clone(), opted_out: false, releases: [] })?
+    "added $repo"
+}
+
+priv fn discover() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused } {
+    let o = run("gh", ["api", "-X", "GET", "search/code", "-f", "q=filename:.albumin path:/", "-f", "per_page=100", "--jq", ".items[] | select(.path == \".albumin\") | .repository.full_name"], "")?
+    if !succeeded(o) { fail Refused { why: "gh: ${o.stderr.trim()}" } }
+    let done: Vec<str> = []
+    for repo in o.stdout.lines() {
+        if !is_repo(repo) || exists(path_of(repo))? { continue }
+        done.push(add_repo(repo) catch { Refused { why } => { std.sys.Stdio.eprintln("skipped $repo: $why"); continue } })
+    }
+    done
+}
+
+priv fn pin_release(mut p: Package, t: Tag) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    // The file must still be there at this commit: that is the author's consent to list it.
+    let _ = read_dotfile(p.repo, t.commit)?
+    let permissions = read_permissions(p.repo, p.name, t.commit)?
+    p.pin(t.version, t.commit, permissions, now_seconds())?
+}
+
+priv fn pin_package(mut p: Package) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused }
+{
+    let done: Vec<str> = []
+    for t in new_tags(p, registered_tags(p)?) {
+        // In order: skipping a version would put it below the highest pin for good.
+        pin_release(mut p, t) catch { Refused { why } => { std.sys.Stdio.eprintln("not pinned ${p.repo} ${t.version}: $why"); break } }
+        done.push("pinned ${p.repo} ${t.version} to ${t.commit}")
+    }
+    done
+}
+
+priv fn pin_all() -> Vec<str>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused }
+{
+    let done: Vec<str> = []
+    let all = load_all()?
+    for p in mut all {
+        if p.opted_out { continue }
+        let lines = pin_package(mut p) catch { Refused { why } => { std.sys.Stdio.eprintln("skipped ${p.repo}: $why"); continue } }
+        if lines.is_empty() { continue }
+        save(p)?
+        done.append_move(move lines)
+    }
+    done
+}
+
+priv fn settle(toolchain: str, jobs: str) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Refused }
+{
+    let results = parse_jobs(jobs)?
+    let done: Vec<str> = []
+    let all = load_all()?
+    for p in mut all {
+        let changed = false
+        for r in results {
+            if r.repo != p.repo { continue }
+            p.record(r.version, r.commit, r.evidence) catch { Refused { why } => { std.sys.Stdio.eprintln("ignored a result: $why"); continue } }
+            done.push("crossmatched ${p.repo} ${r.version} on ${r.evidence.toolchain}: ${r.evidence.verdict.word()}")
+            changed = true
+        }
+        // Lowest first, so each release is compared with the ones listed just before it.
+        for i in 0..p.releases.len() {
+            if p.status(i, toolchain, now_seconds(), WAIT_SECONDS) != .Ready { continue }
+            let version = p.releases[i].version.clone()
+            p.list(version, toolchain, now_seconds(), WAIT_SECONDS)?
+            done.push("listed ${p.repo} $version")
+            changed = true
+        }
+        if changed { save(p)? }
+    }
+    done
+}
+
+priv fn perform(job: Job) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused }
+{
+    let done = match job {
+        .Discover => discover()?
+        .Pin => pin_all()?
+        .Settle { toolchain, jobs } => settle(toolchain, jobs)?
+    }
+    if !done.is_empty() { save_catalog()? }
+    done
+}
+
+/// Performs `job` on the newest index and pushes the result.
+///
+/// The push is the lock. If it is rejected, the commit is thrown away and the job decides again from
+/// the new index. It must never rebase: that would write a decision made from old data.
+priv fn perform_and_push(job: Job) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused }
+{
+    if !git(["status", "--porcelain", "--untracked-files=no"], "")?.is_empty() {
+        fail Refused { why: "--push needs a checkout without local changes" }
+    }
+    let branch = git(["symbolic-ref", "--short", "HEAD"], "")?.trim()
+    let why = ""
+    for _ in 0..MAX_PUSHES {
+        let _ = git(["fetch", "--quiet", "origin", "refs/heads/$branch"], "")?
+        // Fails if this checkout has commits that were never pushed.
+        let _ = git(["merge", "--quiet", "--ff-only", "FETCH_HEAD"], "")?
+        let done = perform(job)?
+        if done.is_empty() { return [] }
+        let _ = git(["add", "--", INDEX, CATALOG], "")?
+        let _ = git(["commit", "--quiet", "-m", "${done[0]}${more(done.len())}", "-m", std.text.join(done, "\n")], "")?
+        why = match (try git(["push", "--quiet", "origin", "HEAD:refs/heads/$branch"], "")) {
+            .Ok(_) => return done,
+            .Err(e) => e.why.clone(),
+        }
+        std.sys.Stdio.eprintln("push rejected, starting again")
+        let _ = git(["reset", "--quiet", "--hard", "HEAD~1"], "")?
+    }
+    fail Refused { why: "gave up after $MAX_PUSHES pushes: $why" }
+}
+
+priv fn more(n: u64) -> str { if n == 1 { "" } else { " and ${n - 1} more" } }
+
+// ---- Read-only commands. ----
+
+priv fn status_line(p: Package, i: u64, toolchain: str, now: u64) -> str {
+    let r = p.releases[i]
+    let text = match p.status(i, toolchain, now, WAIT_SECONDS) {
+        .Listed => "listed",
+        .Ready => "ready, will be listed by the next run",
+        .OptedOut => "not listed: the author opted out",
+        .Yanked => "yanked",
+        .Untested => "waiting for a crossmatch",
+        .Failed => "not listed: failed its crossmatch on $toolchain",
+        .Waiting { until } => "passed, can be listed in ${(until - std.num.min(until, now) + 3599) / 3600} h",
+        .NeedsReview { added } => "needs review: adds ${std.text.join(added, ", ")} (albumin approve ${p.repo} ${r.version} ${r.commit})",
+    }
+    "${p.repo} ${r.version}  $text"
+}
+
+/// The newest toolchain this package was tested on, for display.
+priv fn latest_toolchain(p: Package) -> str {
+    let best = ""
+    for r in p.releases {
+        for e in r.evidence {
+            if best.is_empty() || is_lower(best, e.toolchain) { best = e.toolchain.clone() }
+        }
+    }
+    best
+}
+
+priv fn verify_index(against: Option<str>) -> u64 needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let all = load_all()?
+    for p in all {
+        if p.broken(WAIT_SECONDS) is .Some(why) { fail Refused { why } }
+    }
+    if against is .Some(ref) {
+        if ref.starts_with("-") { fail Refused { why: "bad ref $ref" } }
+        for path in git(["ls-tree", "-r", "--name-only", ref.clone(), "--", INDEX], "")?.lines() {
+            if !path.ends_with(".json") { continue }
+            let old = decode_package(git(["show", "$ref:$path"], "")?)?
+            let found = false
+            for p in all {
+                if p.repo != old.repo { continue }
+                found = true
+                if p.rewrites(old) is .Some(why) { fail Refused { why } }
+            }
+            if !found { fail Refused { why: "${old.repo} was removed" } }
+        }
+    }
+    all.len()
+}
+
+priv fn preview_of(repo: str, commit: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    if !is_repo(repo) || !is_commit(commit) { fail Refused { why: "preview needs OWNER/REPO and a full commit hash" } }
+    let d = read_dotfile(repo, commit) catch { Refused { why } => return not_listed(why) }
+    let tags = remote_tags(repo)?
+    let now = read_permissions(repo, d.name, commit)?
+    match last_release(tags, commit) {
+        .Some(t) => {
+            let before = read_permissions(repo, d.name, t.commit) catch {
+                Refused { .. } => return preview(d.name, now, .None)
+            }
+            preview(d.name, now, .Some(Before { version: t.version.clone(), permissions: before }))
+        }
+        .None => preview(d.name, now, .None),
+    }
+}
+
+priv fn change(repo: str, edit: Edit) needs { std.sys.Fs } fails { Refused } {
+    let p = load(repo)?
+    match edit {
+        .Approve { version, commit } => p.approve(version, commit)?,
+        .Yank(version) => p.yank(version)?,
+        .OptOut => p.opt_out()?,
+    }
+    save(p)?
+    save_catalog()?
+}
+
+priv enum Edit { Approve { version: str, commit: str }, Yank { version: str }, OptOut }
+
+priv fn check_toolchain(t: str) fails { Refused } {
+    if parse_version(t).is_none() { fail Refused { why: "'$t' is not a Blood version such as 0.0.28" } }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "$path: $kind" },
+        std.Malformed { .. } => fail Refused { why: "$path is not UTF-8" },
+    }
+}
+
+/// Runs one command. Returns false if the arguments make no sense.
+priv fn dispatch(args: Vec<str>, push: bool) -> bool
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused }
+{
+    let job: Option<Job> = match (args[0], args.len()) {
+        ("discover", 1) => .Some(.Discover),
+        ("pin", 1) => .Some(.Pin),
+        ("settle", 3) => {
+            check_toolchain(args[1])?
+            .Some(.Settle { toolchain: args[1].clone(), jobs: read_file(args[2])? })
+        }
+        _ => .None,
+    }
+    if job is .Some(j) {
+        let done = if push { perform_and_push(j)? } else { perform(j)? }
+        for line in done { say(line)? }
+        if done.is_empty() { say("nothing to do")? }
+        return true
+    }
+    if push { return false }
+    match (args[0], args.len()) {
+        ("plan", 2) => {
+            check_toolchain(args[1])?
+            say(std.json.encode(plan(load_all()?, args[1], MAX_JOBS)))?
+        }
+        ("verify", 1) => say("ok: ${verify_index(.None)?} packages")?,
+        ("verify", 2) => say("ok: ${verify_index(.Some(args[1].clone()))?} packages")?,
+        ("status", 1) => for p in load_all()? { show(p)? },
+        ("status", 2) => show(load(args[1])?)?,
+        ("preview", 3) => say(preview_of(args[1], args[2])?)?,
+        ("add", 2) => say(add_repo(args[1])?)?,
+        ("approve", 4) => change(args[1], .Approve { version: args[2].clone(), commit: args[3].clone() })?,
+        ("yank", 3) => change(args[1], .Yank { version: args[2].clone() })?,
+        ("opt-out", 2) => change(args[1], .OptOut)?,
+        _ => return false,
+    }
+    true
+}
+
+priv fn show(p: Package) needs { std.sys.Clock, std.sys.Stdio } fails { Refused } {
+    if p.releases.is_empty() { say("${p.repo}  no releases pinned yet")? }
+    let toolchain = latest_toolchain(p)
+    for i in 0..p.releases.len() { say(status_line(p, i, toolchain, now_seconds()))? }
+    if p.newest() is .Some(i) { say("  ${install_line(p, i)}")? }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let all = std.os.args()
+    let push = all.contains("--push")
+    let args = [a.clone() for a in all if a != "--push"]
+    if args.is_empty() || args[0] == "help" || args[0] == "--help" {
+        std.sys.Stdio.eprintln(USAGE.trim())
+        return if args.is_empty() { 2 } else { 0 }
+    }
+    let ok = dispatch(args, push) catch { Refused { why } => { std.sys.Stdio.eprintln("albumin: $why"); return 1 } }
+    if !ok {
+        std.sys.Stdio.eprintln(USAGE.trim())
+        return 2
+    }
+    0
+}

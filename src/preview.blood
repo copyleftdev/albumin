@@ -1,0 +1,68 @@
+/// What an author sees in their own repository: the permissions a commit asks users for, and what
+/// changed since the last release. It is only advice. The registry works everything out again itself.
+namespace albumin
+
+pub struct Before { pub version: str, pub permissions: Vec<str> }
+
+/// The release to compare `commit` with: the highest tag below the one on `commit`, or simply the
+/// highest if `commit` has no tag.
+pub fn last_release(tags: Vec<Tag>, commit: str) -> Option<Tag> {
+    let own = ""
+    for t in tags {
+        if t.commit == commit { own = t.version.clone() }
+    }
+    let best: Option<Tag> = .None
+    // `tags` is in version order.
+    for t in tags {
+        if t.commit != commit && (own.is_empty() || is_lower(t.version, own)) { best = .Some(t.clone()) }
+    }
+    best
+}
+
+/// A permission in plain words.
+priv fn words(permission: str) -> str {
+    let meaning = match permission {
+        "Clock" => "the time",
+        "Db" => "databases",
+        "Env" => "environment variables",
+        "Ffi" => "native code",
+        "Fs" => "files",
+        "Net" => "the network",
+        "Process" => "running programs",
+        "Random" => "random numbers",
+        "Scheduler" => "background tasks",
+        "Stdio" => "standard input and output",
+        "Tty" => "the terminal",
+        _ => return permission.clone(),
+    }
+    "$permission ($meaning)"
+}
+
+priv fn listed_words(permissions: Vec<str>) -> str { std.text.join([words(p) for p in permissions], ", ") }
+
+priv fn without(a: Vec<str>, b: Vec<str>) -> Vec<str> { [x.clone() for x in a if !b.contains(x)] }
+
+pub fn not_listed(why: str) -> str {
+    "### Albumin\n\nThis commit would not be picked up: $why\n\nTo list the package, add a `.albumin` file such as `{ \"name\": \"mylib\" }` to the root of the repository.\n"
+}
+
+/// The report, as Markdown. crossmatch.yml looks for lines that start with `- Adds`.
+pub fn preview(name: str, now: Vec<str>, before: Option<Before>) -> str {
+    let s = "### Albumin: $name\n\n"
+    s.push(if now.is_empty() { "- Asks users for no permissions.\n" } else { "- Asks users for: ${listed_words(now)}.\n" })
+    let base: Vec<str> = []
+    let since = "and there is no earlier release to compare with"
+    if before is .Some(b) {
+        base = b.permissions.clone()
+        since = "since ${b.version}"
+    }
+    let added = without(now, base)
+    let dropped = without(base, now)
+    if added.is_empty() {
+        s.push("- Nothing new $since, so no review is needed.\n")
+    } else {
+        s.push("- Adds ${listed_words(added)} $since. A person will review this before it is listed.\n")
+    }
+    if !dropped.is_empty() { s.push("- No longer asks for ${listed_words(dropped)}.\n") }
+    s
+}

@@ -1,0 +1,77 @@
+/// The hand-off to GitHub Actions and back.
+///
+/// Results come from GitHub's own record of each job (its name and how its `Crossmatch` step ended),
+/// never from a file the job wrote. A package can make its own job pass, but it cannot change its
+/// job's name, so it cannot speak for another package, commit or toolchain.
+namespace albumin
+
+/// The step of the workflow that runs package code.
+pub const STEP: str = "Crossmatch"
+
+@derive(std.Json)
+pub struct PlannedJob {
+    pub job: str,
+    pub url: str,
+    pub commit: str,
+    pub toolchain: str,
+}
+
+/// A GitHub Actions matrix.
+@derive(std.Json)
+pub struct Plan { pub include: Vec<PlannedJob> }
+
+/// The crossmatches that are due on `toolchain`, at most `limit`. Releases that were never tested go
+/// before listed ones that only need a new result.
+pub fn plan(all: Vec<Package>, toolchain: str, limit: u64) -> Plan {
+    let out: Vec<PlannedJob> = []
+    for listed in [false, true] {
+        for p in all {
+            for i in 0..p.releases.len() {
+                let r = p.releases[i]
+                if out.len() == limit || r.listing.is_some() != listed || !p.needs_crossmatch(i, toolchain) { continue }
+                out.push(PlannedJob {
+                    job: "crossmatch ${p.repo} ${r.version} ${r.commit} $toolchain",
+                    url: "https://github.com/${p.repo}",
+                    commit: r.commit.clone(),
+                    toolchain: toolchain.clone(),
+                })
+            }
+        }
+    }
+    Plan { include: out }
+}
+
+@derive(std.Json)
+priv struct Step { name: str, conclusion: Option<str> = .None }
+
+@derive(std.Json)
+priv struct JobRecord { name: str, html_url: str, steps: Vec<Step> = [] }
+
+pub struct JobResult { pub repo: str, pub version: str, pub commit: str, pub evidence: Evidence }
+
+/// Reads GitHub's job records, one JSON object per line. Jobs whose `Crossmatch` step did not finish
+/// (say, a failed download before it) are left out, so they run again.
+pub fn parse_jobs(text: str) -> Vec<JobResult> fails { Refused } {
+    let out: Vec<JobResult> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        let j: JobRecord = std.json.decode(line) catch { e => fail Refused { why: "job records: ${e.format()}" } }
+        let words = j.name.split(" ")
+        if words.len() != 5 || words[0] != "crossmatch" { continue }
+        for s in j.steps {
+            if s.name != STEP { continue }
+            let verdict: Verdict = match s.conclusion ?? "" {
+                "success" => .Pass,
+                "failure" => .Fail,
+                _ => continue,
+            }
+            out.push(JobResult {
+                repo: words[1].clone(),
+                version: words[2].clone(),
+                commit: words[3].clone(),
+                evidence: Evidence { toolchain: words[4].clone(), verdict, url: j.html_url.clone() },
+            })
+        }
+    }
+    out
+}

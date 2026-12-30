@@ -1,0 +1,54 @@
+# For package authors. Call it from your own repository; README.md shows how.
+#
+# It asks for no permissions and no secrets, and signs nothing. The registry never reads its result:
+# this tells an author early what the registry will find.
+name: crossmatch
+on: workflow_call
+permissions: {}
+
+jobs:
+  # Runs the package's code, so it gets nothing worth stealing.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {}
+    env:
+      BLOOD_TOOLCHAIN: local # ignore a compiler version pinned by the package
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: albumin
+          persist-credentials: false
+      - run: albumin/.github/install-blood.sh
+      - name: Fetch
+        run: |
+          git init -q package && cd package
+          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" && git checkout -q FETCH_HEAD
+      - name: Crossmatch
+        timeout-minutes: 15
+        working-directory: package
+        run: blood check && blood test
+
+  # Reads manifests only. Runs no package code.
+  permissions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: albumin
+          persist-credentials: false
+      - run: albumin/.github/setup.sh
+      - name: Permissions
+        run: |
+          git init -q package
+          git -C package fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          commit=$(git -C package rev-parse 'FETCH_HEAD^{commit}')
+          albumin preview "$GITHUB_REPOSITORY" "$commit" > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          sed -n 's/^- Adds/::warning title=Albumin::Adds/p' report.md

@@ -1,0 +1,223 @@
+/// Git and `blood`, as child processes. Nothing here checks out or runs a package's code.
+namespace albumin
+
+priv const CACHE: str = ".cache"
+priv const MAX_DOTFILE: u64 = 4096
+/// Pins per package per run, so one repository cannot flood the queue.
+priv const MAX_PINS: u64 = 5
+
+/// `.albumin`, the file an author adds to the root of a repository to opt in.
+@derive(std.Json)
+pub struct Dotfile {
+    /// The name in `package.blood`.
+    pub name: str,
+    pub category: str = "",
+    pub contact: str = "",
+}
+
+pub struct Tag { pub version: str, pub commit: str }
+
+/// Runs `program` to the end, whatever its exit code.
+priv fn run(program: str, args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process } fails { Refused } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 180_000_000_000
+    std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot run $program: $kind" }
+    }
+}
+
+priv fn succeeded(o: std.sys.Output) -> bool { o.status is .Code(0) }
+
+/// Runs git and returns its output. It never asks for a password.
+pub fn git(args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { Refused } {
+    let all: Vec<str> = ["-c", "credential.interactive=false", "-c", "core.askPass=true"]
+    all.append_cloned(args)
+    let o = run("git", all, cwd)?
+    if !succeeded(o) { fail Refused { why: "git ${args[0]}: ${o.stderr.trim()}" } }
+    o.stdout.clone()
+}
+
+/// Where repositories live. Tests point it at a local folder.
+pub fn url_of(repo: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("ALBUMIN_GIT_BASE") ?? "https://github.com"
+    "$base/$repo"
+}
+
+/// `owner/repo` with GitHub's characters only. Nothing that passes can be read as a flag, a path
+/// outside the index, or shell or workflow syntax.
+pub fn is_repo(s: str) -> bool {
+    let parts = s.split("/")
+    if parts.len() != 2 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 100 || p.starts_with(".") || p.starts_with("-") { return false }
+        for b in std.bytes.of_str(p) {
+            if !(is_word(b) || b == '-' || b == '.') { return false }
+        }
+    }
+    true
+}
+
+priv fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// Short text that is safe to print into Markdown.
+pub fn is_plain(s: str) -> bool {
+    if s.len() > 60 { return false }
+    for b in std.bytes.of_str(s) {
+        if !(is_word(b) || b == '-' || b == '.' || b == ' ' || b == '@' || b == '/' || b == ':') { return false }
+    }
+    true
+}
+
+pub fn parse_dotfile(text: str) -> Dotfile fails { Refused } {
+    let d: Dotfile = std.json.decode(text) catch { e => fail Refused { why: ".albumin: ${e.format()}" } }
+    if d.name.is_empty() || d.name.starts_with("-") || !is_plain(d.name) || d.name.contains(" ") || d.name.contains("/") {
+        fail Refused { why: ".albumin: name must be the package's name in package.blood" }
+    }
+    if !is_plain(d.category) || !is_plain(d.contact) {
+        fail Refused { why: ".albumin: category and contact must be short plain text" }
+    }
+    d
+}
+
+/// Release tags (`vX.Y.Z`) in `git ls-remote` output, lowest version first.
+pub fn parse_tags(text: str) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    for line in text.lines() {
+        let cols = line.split("\t")
+        if cols.len() != 2 || !is_commit(cols[0]) || !cols[1].starts_with("refs/tags/v") { continue }
+        // An annotated tag is followed by `<tag>^{}`, which names the commit itself.
+        let version = cols[1].replace("refs/tags/v", "").replace("^{}", "")
+        if parse_version(version).is_none() { continue }
+        let seen = false
+        for t in mut out {
+            if t.version == version {
+                t.commit = cols[0].clone()
+                seen = true
+            }
+        }
+        if !seen { out.push(Tag { version, commit: cols[0].clone() }) }
+    }
+    out.sort_by { a, b => if is_lower(a.version, b.version) { .Less } else if is_lower(b.version, a.version) { .Greater } else { .Equal } }
+    out
+}
+
+/// The tags to pin now: those above everything pinned so far, or only the newest for a new package.
+pub fn new_tags(p: Package, tags: Vec<Tag>) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    for i in 0..tags.len() {
+        if p.releases.is_empty() {
+            if i + 1 != tags.len() { continue }
+        } else {
+            let above = true
+            for r in p.releases {
+                if !is_lower(r.version, tags[i].version) { above = false }
+            }
+            if !above { continue }
+        }
+        if out.len() < MAX_PINS { out.push(tags[i].clone()) }
+    }
+    out
+}
+
+pub fn remote_tags(repo: str) -> Vec<Tag> needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    parse_tags(git(["ls-remote", "--tags", url_of(repo), "refs/tags/v*"], "")?)
+}
+
+pub fn remote_head(repo: str) -> str needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let out = git(["ls-remote", url_of(repo), "HEAD"], "")?
+    let commit = out.split("\t").get(0) ?? ""
+    if !is_commit(commit) { fail Refused { why: "$repo has no HEAD" } }
+    commit
+}
+
+/// GitHub's permanent ID for whatever repository has this name now.
+pub fn remote_id(repo: str) -> u64 needs { std.sys.Process } fails { Refused } {
+    let o = run("gh", ["api", "repos/$repo", "--jq", ".id"], "")?
+    if !succeeded(o) { fail Refused { why: "gh: ${o.stderr.trim()}" } }
+    let id = std.num.parse_u64(o.stdout.trim()) ?? 0
+    if id == 0 { fail Refused { why: "GitHub gave no ID for $repo" } }
+    id
+}
+
+/// The tags of the repository that was registered, and of no other.
+///
+/// The order matters. A name that has passed to a stranger does not come back by itself, so if the ID
+/// is still right after the tags were read, the tags came from the registered repository.
+pub fn registered_tags(p: Package) -> Vec<Tag> needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let tags = remote_tags(p.repo)?
+    let id = remote_id(p.repo)?
+    if id != p.repo_id {
+        fail Refused { why: "the name ${p.repo} now belongs to another repository (ID $id, registered ${p.repo_id})" }
+    }
+    tags
+}
+
+priv fn make_dir(path: str) needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: $kind" } }
+}
+
+/// Reads `.albumin` at `commit` without checking anything out.
+pub fn read_dotfile(repo: str, commit: str) -> Dotfile
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused }
+{
+    let dir = "$CACHE/git/$repo"
+    make_dir(dir)?
+    let _ = git(["init", "--quiet", "--bare"], dir)?
+    let _ = git(["fetch", "--quiet", "--depth=1", url_of(repo), commit.clone()], dir)?
+    let size = git(["cat-file", "-s", "$commit:.albumin"], dir) catch {
+        Refused { .. } => fail Refused { why: "$repo has no .albumin file at $commit" }
+    }
+    if (std.num.parse_u64(size.trim()) ?? std.u64.MAX) > MAX_DOTFILE { fail Refused { why: ".albumin is too large" } }
+    parse_dotfile(git(["cat-file", "blob", "$commit:.albumin"], dir)?)?
+}
+
+@derive(std.Json)
+priv struct Need {
+    test_only: bool = false,
+    caps: Vec<str>,
+    allow_ffi: bool,
+}
+
+@derive(std.Json)
+priv struct AddReport {
+    ok: bool,
+    code: str = "",
+    error: str = "",
+    required: Vec<Need> = [],
+}
+
+/// The permissions in a `blood --json pkg add --dry-run` report: everything the package and its own
+/// dependencies ask a user to grant. Native code counts as the permission `Ffi`.
+pub fn parse_permissions(text: str) -> Vec<str> fails { Refused } {
+    let r: AddReport = std.json.decode(text) catch { e => fail Refused { why: "unreadable report from blood: ${e.format()}" } }
+    if r.ok { return [] }
+    if r.code != "authority_required" || r.required.is_empty() { fail Refused { why: r.error.clone() } }
+    let out: Vec<str> = []
+    for n in r.required {
+        if n.test_only { continue }
+        for c in n.caps {
+            if !out.contains(c) { out.push(c.clone()) }
+        }
+        if n.allow_ffi && !out.contains("Ffi") { out.push("Ffi") }
+    }
+    out.sort()
+    out
+}
+
+/// Asks Blood which permissions `commit` needs. A dry run reads manifests and runs nothing.
+pub fn read_permissions(repo: str, name: str, commit: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused }
+{
+    let dir = "$CACHE/consumer"
+    make_dir(dir)?
+    std.sys.write_text("$dir/package.blood", "Package { name: \"albumin_consumer\" }\n") catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "$dir: $kind" }
+    }
+    let o = run("blood", ["--json", "pkg", "add", url_of(repo), "--name=$name", "--rev=$commit", "--dry-run"], dir)?
+    if o.stdout.trim().is_empty() { fail Refused { why: "blood pkg add: ${o.stderr.trim()}" } }
+    parse_permissions(o.stdout)?
+}

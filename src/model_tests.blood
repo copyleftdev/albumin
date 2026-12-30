@@ -1,0 +1,149 @@
+/// Explores the real rules in `core.blood` exhaustively, the way TLC explores `spec/Albumin.tla`.
+///
+/// Two versions, three commits, two toolchains and one permission. Tags move at any time, runners
+/// may return either verdict, and people approve, yank and opt out whenever the rules let them.
+namespace albumin
+
+priv const HASHES: [str; 3] = [
+    "1111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222",
+    "3333333333333333333333333333333333333333",
+]
+priv const VERSIONS: [str; 2] = ["1.0.0", "1.1.0"]
+priv const TOOLCHAINS: [str; 2] = ["0.0.28", "0.0.29"]
+
+@derive(Eq, Hash)
+struct World {
+    p: Package,
+    /// The commit each tag points to; 3 means no tag.
+    tags: Vec<u64>,
+    toolchain: u64,
+    /// Time is only "before" (0) or "after" (1) the wait.
+    now: u64,
+    /// Why the last change was bad, or "".
+    bad: str,
+}
+
+@derive(Copy, Eq, Show)
+enum Act {
+    Tag { v: u64, c: u64 },
+    Pin { v: u64 },
+    Crossmatch { v: u64, pass: bool },
+    List { v: u64 },
+    Approve { v: u64, c: u64 },
+    Yank { v: u64 },
+    OptOut,
+    Later,
+    NewToolchain,
+}
+
+@derive(Copy)
+struct Registry { toolchains: u64 }
+
+/// Commits 1 and 3 ask for the network and commit 2 asks for nothing.
+priv fn wants(c: u64) -> Vec<str> { if c == 1 { [] } else { ["Net"] } }
+
+impl verify.Model<World, Act> for Registry {
+    fn init(_m: Self, mut out: Vec<World>) {
+        let p = Package { repo: "a/b", repo_id: 7, name: "b", category: "", contact: "", opted_out: false, releases: [] }
+        out.push(World { p, tags: [3, 3], toolchain: 0, now: 0, bad: "" })
+    }
+
+    fn actions(_m: Self, _s: World, mut out: Vec<Act>) {
+        for v in 0..2u64 {
+            for c in 0..3u64 {
+                out.push(Act.Tag { v, c })
+                out.push(Act.Approve { v, c })
+            }
+            out.push(Act.Pin(v))
+            out.push(Act.Crossmatch { v, pass: true })
+            out.push(Act.Crossmatch { v, pass: false })
+            out.push(Act.List(v))
+            out.push(Act.Yank(v))
+        }
+        out.push(Act.OptOut)
+        out.push(Act.Later)
+        out.push(Act.NewToolchain)
+    }
+
+    fn step(m: Self, s: World, a: Act) -> Option<World> {
+        if !s.bad.is_empty() { return .None }
+        let n = s.clone()
+        let t = TOOLCHAINS[s.toolchain]
+        let ok = try {
+            match a {
+                .Tag { v, c } => {
+                    if n.tags[v] == c { return .None }
+                    n.tags[v] = c
+                }
+                .Pin(v) => {
+                    if n.tags[v] == 3 { return .None }
+                    n.p.pin(VERSIONS[v], HASHES[n.tags[v]], wants(n.tags[v]), n.now)?
+                }
+                .Crossmatch { v, pass } => {
+                    let i = n.p.find(VERSIONS[v]) ?? return .None
+                    let commit = n.p.releases[i].commit.clone()
+                    let verdict: Verdict = if pass { .Pass } else { .Fail }
+                    n.p.record(VERSIONS[v], commit, Evidence { toolchain: t.clone(), verdict, url: "" })?
+                }
+                .List(v) => n.p.list(VERSIONS[v], t, n.now, 1)?,
+                .Approve { v, c } => n.p.approve(VERSIONS[v], HASHES[c])?,
+                .Yank(v) => n.p.yank(VERSIONS[v])?,
+                .OptOut => n.p.opt_out()?,
+                .Later => {
+                    if n.now == 1 { return .None }
+                    n.now = 1
+                }
+                .NewToolchain => {
+                    if n.toolchain + 1 == m.toolchains { return .None }
+                    n.toolchain += 1
+                }
+            }
+            true
+        } catch { Refused { .. } => false }
+        if !ok { return .None }
+        n.bad = n.p.broken(1) ?? n.p.rewrites(s.p) ?? ""
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: World, mut broken: Vec<verify.FailureId>) {
+        if !s.bad.is_empty() { broken.push(verify.FailureId.invariant("promise", .Custom(s.bad.clone()))) }
+        // The permissions on offer are the ones the listed commit really asks for.
+        for r in s.p.releases {
+            if r.listing is .Some(l) {
+                for c in 0..3u64 {
+                    if HASHES[c] == l.commit && l.permissions != wants(c) {
+                        broken.push(verify.FailureId.invariant("promise", .Custom("false permissions")))
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl verify.Named<Act> for Registry {
+    fn action_name(_m: Self, a: Act) -> str { "$a" }
+}
+
+@timeout(ms: 60000)
+test "every reachable state keeps the promises" {
+    let space = verify.spec<Registry, World, Act>(Registry { toolchains: 1 }).explore(name: "registry")
+    assert space.is_exhausted()
+    // Guard against a model that never gets anywhere.
+    let both = 0u64
+    let escalated = 0u64
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { continue }
+        let n = 0u64
+        for r in s.p.releases {
+            if r.listing is .Some(l) {
+                n += 1
+                if !l.compared_with.is_empty() && !r.approved.is_empty() { escalated += 1 }
+            }
+        }
+        if n == 2 { both += 1 }
+    }
+    dbg((space.states_len(), both, escalated))
+    assert both > 0
+    assert escalated > 0
+}

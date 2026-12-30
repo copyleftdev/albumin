@@ -1,0 +1,81 @@
+namespace albumin
+
+priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+priv fn sample() -> Package fails { Refused } {
+    let p = Package { repo: "a/b", repo_id: 7, name: "b", category: "", contact: "", opted_out: false, releases: [] }
+    p.pin("1.0.0", A, ["Net"], 0)?
+    p
+}
+
+test "repository names cannot carry flags, paths or shell syntax" {
+    assert is_repo("orhun/batatui") && is_repo("a-b/c.d_e")
+    for bad in ["", "a", "a/b/c", "../b", "a/..", "-a/b", "a/-b", "a/b;id", "a/$(id)", "a b/c", "a/b\n", "a/"] {
+        assert !is_repo(bad)
+    }
+}
+
+test "tags use the commit behind an annotated tag and come out in version order" {
+    let tags = parse_tags("$A\trefs/tags/v0.10.0\n$A\trefs/tags/v0.9.0\n$B\trefs/tags/v0.9.0^{}\n$A\trefs/tags/v1.0.0-rc1\n$A\trefs/tags/vv2.0.0\nnoise\n")
+    assert tags.len() == 2
+    assert tags[0].version == "0.9.0" && tags[0].commit == B
+    assert tags[1].version == "0.10.0"
+}
+
+test "a new package starts at its newest tag, and later only higher tags are pinned" {
+    let tags = parse_tags("$A\trefs/tags/v0.9.0\n$A\trefs/tags/v1.0.0\n$B\trefs/tags/v1.1.0\n")
+    let p = Package { repo: "a/b", repo_id: 7, name: "b", category: "", contact: "", opted_out: false, releases: [] }
+    assert [t.version.clone() for t in new_tags(p, tags)] == ["1.1.0"]
+    assert [t.version.clone() for t in new_tags(sample()?, tags)] == ["1.1.0"]
+}
+
+test "the dotfile needs a name and allows only plain text" {
+    assert parse_dotfile("{\"name\": \"csv\"}")?.category == ""
+    for bad in ["", "{}", "{\"name\": \"--rev=x\"}", "{\"name\": \"a b\"}", "{\"name\": \"a\", \"category\": \"x | [y](z)\"}"] {
+        assert (try parse_dotfile(bad)).is_err()
+    }
+}
+
+test "permissions cover the package and its dependencies but not test dependencies" {
+    let report = r#"{"ok":false,"code":"authority_required","error":"x","required":[{"name":"a","direct":true,"test_only":false,"caps":["Net","Clock"],"allow_ffi":false},{"name":"b","via":["a","b"],"test_only":false,"caps":["Net"],"allow_ffi":true},{"name":"c","test_only":true,"caps":["Env"],"allow_ffi":false}]}"#
+    assert parse_permissions(report)? == ["Clock", "Ffi", "Net"]
+    assert parse_permissions(r#"{"ok":true,"command":"add"}"#)? == []
+}
+
+test "an error report is never read as no permissions" {
+    assert (try parse_permissions(r#"{"ok":false,"code":"error","error":"no such commit"}"#)).is_err()
+    assert (try parse_permissions(r#"{"ok":false,"code":"authority_required","error":"x"}"#)).is_err()
+    assert (try parse_permissions("")).is_err()
+}
+
+test "the plan names each job after exactly what it tests" {
+    let p = sample()?
+    let made = plan([p], "0.0.28", 50)
+    assert made.include.len() == 1
+    assert made.include[0].job == "crossmatch a/b 1.0.0 $A 0.0.28"
+    assert plan([sample()?], "0.0.28", 0).include.is_empty()
+}
+
+test "only a finished Crossmatch step counts as a result" {
+    let name = "crossmatch a/b 1.0.0 $A 0.0.28"
+    let lines = ""
+    for c in ["\"success\"", "\"failure\"", "\"cancelled\"", "\"skipped\"", "null"] {
+        lines.push("{\"name\":\"$name\",\"html_url\":\"u\",\"steps\":[{\"name\":\"Set up\",\"conclusion\":\"failure\"},{\"name\":\"Crossmatch\",\"conclusion\":$c}]}\n")
+    }
+    lines.push("{\"name\":\"settle\",\"html_url\":\"u\",\"steps\":[{\"name\":\"Crossmatch\",\"conclusion\":\"success\"}]}\n")
+    let got = parse_jobs(lines)?
+    assert got.len() == 2
+    assert got[0].evidence.verdict == .Pass && got[1].evidence.verdict == .Fail
+    assert got[0].commit == A
+}
+
+test "packages survive a round trip through JSON and disk" {
+    provide { std.sys.MemFs } {
+        let p = sample()?
+        save(p)?
+        assert load("a/b")? == p
+        assert load_all()?.len() == 1
+        assert (try load("a/other")).is_err()
+    }
+}

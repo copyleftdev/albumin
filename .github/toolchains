@@ -1,0 +1,3 @@
+# Blood versions Albumin tests with, oldest first: VERSION SHA256 of the linux-x86_64 archive.
+# The last line is the one in use. Add a line with .github/add-toolchain.sh.
+0.0.28 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b

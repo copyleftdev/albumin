@@ -1,0 +1,93 @@
+# Keeps the index up to date: pin new tags, crossmatch them, list what is ready.
+name: index
+on:
+  schedule: [{ cron: "17 * * * *" }]
+  workflow_dispatch:
+# Overlap is safe (a rejected push starts again), but it wastes work.
+concurrency: { group: index }
+permissions: {}
+
+jobs:
+  pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: { contents: write }
+    outputs:
+      toolchain: ${{ steps.plan.outputs.toolchain }}
+      sha256: ${{ steps.plan.outputs.sha256 }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { ref: "${{ github.ref_name }}", fetch-depth: 0 }
+      - run: .github/setup.sh
+      - name: Discover
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: albumin discover --push
+      - name: Pin
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: albumin pin --push
+      - name: Plan
+        id: plan
+        run: |
+          read -r toolchain sha256 <<< "$(tail -n 1 .github/toolchains)"
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          matrix=$(albumin plan "$toolchain")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  # Runs strangers' code. It gets no permissions, no secrets and no files from this repository, and
+  # nothing it writes is read back: `settle` asks GitHub how the Crossmatch step ended.
+  # The job and step names are read by src/jobs.blood.
+  crossmatch:
+    needs: pin
+    if: needs.pin.outputs.matrix != '{"include":[]}'
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {}
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.pin.outputs.matrix) }}
+    env:
+      URL: ${{ matrix.url }}
+      COMMIT: ${{ matrix.commit }}
+      TOOLCHAIN: ${{ matrix.toolchain }}
+      SHA256: ${{ needs.pin.outputs.sha256 }}
+      BLOOD_TOOLCHAIN: local # ignore a compiler version pinned by the package
+    steps:
+      - name: Install Blood
+        run: |
+          archive="blood-$TOOLCHAIN-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$TOOLCHAIN/$archive"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/blood" && tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Fetch
+        run: |
+          git init -q package && cd package
+          git fetch -q --depth 1 "$URL" "$COMMIT" && git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+      - name: Crossmatch
+        timeout-minutes: 15
+        working-directory: package
+        run: blood check && blood test
+
+  settle:
+    needs: [pin, crossmatch]
+    # Also when some crossmatches failed or none were due: a waiting period may have ended.
+    if: always() && needs.pin.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: { contents: write, actions: read }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { ref: "${{ github.ref_name }}", fetch-depth: 0 }
+      - run: .github/setup.sh
+      - name: Settle
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[]' > "$RUNNER_TEMP/jobs"
+          # The version in use now, which may be newer than the one tested above. Then nothing is listed until the next run.
+          albumin settle "$(tail -n 1 .github/toolchains | cut -d' ' -f1)" "$RUNNER_TEMP/jobs" --push

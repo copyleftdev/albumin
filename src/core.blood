@@ -1,0 +1,257 @@
+/// The registry's rules. Pure code: no files, clock, network or processes.
+///
+/// This is `spec/Albumin.tla` in Blood. Every change to a package goes through one of the
+/// functions here, each of which checks its own guard and refuses instead of writing a bad record.
+/// `model_tests.blood` explores them exhaustively against `broken` and `extends`.
+namespace albumin
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Verdict { Pass, Fail }
+
+/// What one crossmatch found, for the commit of the release that holds it.
+@derive(Eq, Hash, std.Json)
+pub struct Evidence {
+    pub toolchain: str,
+    pub verdict: Verdict,
+    /// Where to read the log.
+    pub url: str,
+}
+
+/// Written once, when a release is listed.
+@derive(Eq, Hash, std.Json)
+pub struct Listing {
+    pub commit: str,
+    pub permissions: Vec<str>,
+    /// The version these permissions were compared with, or "" for none.
+    pub compared_with: str,
+    pub listed_at: u64,
+}
+
+@derive(Eq, Hash, std.Json)
+pub struct Release {
+    pub version: str,
+    /// The pin. Set once, even if the tag moves later.
+    pub commit: str,
+    pub pinned_at: u64,
+    /// What a user has to grant, read by a job that never runs package code.
+    pub permissions: Vec<str>,
+    /// Commits a person has approved.
+    pub approved: Vec<str>,
+    pub yanked: bool,
+    pub evidence: Vec<Evidence>,
+    pub listing: Option<Listing>,
+}
+
+@derive(Eq, Hash, std.Json)
+pub struct Package {
+    /// `owner/repo` on GitHub.
+    pub repo: str,
+    /// GitHub's permanent ID for the repository. The name can pass to a stranger, but the ID cannot.
+    pub repo_id: u64,
+    /// The name in its `package.blood`.
+    pub name: str,
+    pub category: str,
+    pub contact: str,
+    pub opted_out: bool,
+    /// In the order they were pinned.
+    pub releases: Vec<Release>,
+}
+
+/// Why a change was refused.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+/// Where a release stands.
+@derive(Eq)
+pub enum Status {
+    Listed,
+    Ready,
+    OptedOut,
+    Yanked,
+    /// Not crossmatched on the newest toolchain yet.
+    Untested,
+    Failed,
+    Waiting { until: u64 },
+    /// A person has to approve these added permissions.
+    NeedsReview { added: Vec<str> },
+}
+
+/// `X.Y.Z` as numbers. Pre-releases, leading zeros and anything else are not versions here.
+pub fn parse_version(s: str) -> Option<(u64, u64, u64)> {
+    let parts = s.split(".")
+    if parts.len() != 3 { return .None }
+    let nums: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || p.len() > 9 || (p.len() > 1 && p.byte(0) == '0') { return .None }
+        for b in std.bytes.of_str(p) {
+            if b < '0' || b > '9' { return .None }
+        }
+        nums.push(std.num.parse_u64(p) ?? 0)
+    }
+    .Some((nums[0], nums[1], nums[2]))
+}
+
+/// Whether `a` is a lower version than `b`. False if either is malformed.
+pub fn is_lower(a: str, b: str) -> bool {
+    match (parse_version(a), parse_version(b)) {
+        (.Some(x), .Some(y)) => {
+            if x.0 != y.0 { return x.0 < y.0 }
+            if x.1 != y.1 { return x.1 < y.1 }
+            x.2 < y.2
+        }
+        _ => false,
+    }
+}
+
+/// A full commit hash in lowercase hex.
+pub fn is_commit(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for b in std.bytes.of_str(s) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn Package.find(p: Package, version: str) -> Option<u64> {
+    for i in 0..p.releases.len() {
+        if p.releases[i].version == version { return .Some(i) }
+    }
+    .None
+}
+
+priv fn at(p: Package, version: str) -> u64 fails { Refused } {
+    p.find(version) ?? fail Refused { why: "${p.repo} has no pinned release $version" }
+}
+
+/// The nearest lower version still on offer. Yanked versions do not count, so a permission that was
+/// only ever in a yanked release is new again.
+pub fn Package.baseline(p: Package, version: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..p.releases.len() {
+        let r = p.releases[i]
+        if r.listing.is_none() || r.yanked || !is_lower(r.version, version) { continue }
+        let better = match best {
+            .Some(b) => is_lower(p.releases[b].version, r.version),
+            .None => true,
+        }
+        if better { best = .Some(i) }
+    }
+    best
+}
+
+/// Permissions release `i` has that its baseline does not. A first release is compared with none.
+pub fn Package.added(p: Package, i: u64) -> Vec<str> {
+    let base = p.baseline(p.releases[i].version)
+    let out: Vec<str> = []
+    for perm in p.releases[i].permissions {
+        let known = match base {
+            .Some(b) => p.releases[b].permissions.contains(perm),
+            .None => false,
+        }
+        if !known { out.push(perm.clone()) }
+    }
+    out
+}
+
+pub fn Release.verdict_on(r: Release, toolchain: str) -> Option<Verdict> {
+    for e in r.evidence {
+        if e.toolchain == toolchain { return .Some(e.verdict) }
+    }
+    .None
+}
+
+/// Where release `i` stands, for the newest `toolchain`, at `now`, with a waiting period of `wait`
+/// seconds. This is the only place that decides whether a release may be listed.
+pub fn Package.status(p: Package, i: u64, toolchain: str, now: u64, wait: u64) -> Status {
+    let r = p.releases[i]
+    if r.yanked { return .Yanked }
+    if r.listing.is_some() { return .Listed }
+    if p.opted_out { return .OptedOut }
+    match r.verdict_on(toolchain) {
+        .None => return .Untested,
+        .Some(v) => if v == .Fail { return .Failed },
+    }
+    let added = p.added(i)
+    if !added.is_empty() && !r.approved.contains(r.commit) { return .NeedsReview { added } }
+    // Counted from the pin, because an author can forge a tag's date.
+    if now < r.pinned_at || now - r.pinned_at < wait { return .Waiting { until: r.pinned_at + wait } }
+    .Ready
+}
+
+/// Whether release `i` still needs a crossmatch on `toolchain`.
+pub fn Package.needs_crossmatch(p: Package, i: u64, toolchain: str) -> bool {
+    let r = p.releases[i]
+    !r.yanked && (!p.opted_out || r.listing.is_some()) && r.verdict_on(toolchain).is_none()
+}
+
+/// Fixes `version` to `commit` for good.
+pub fn Package.pin(mut p: Package, version: str, commit: str, permissions: Vec<str>, now: u64) fails { Refused } {
+    if p.opted_out { fail Refused { why: "${p.repo} has opted out" } }
+    if parse_version(version).is_none() { fail Refused { why: "$version is not an X.Y.Z version" } }
+    if !is_commit(commit) { fail Refused { why: "$commit is not a full commit hash" } }
+    if p.find(version).is_some() { fail Refused { why: "${p.repo} $version is already pinned" } }
+    p.releases.push(Release {
+        version: version.clone(),
+        commit: commit.clone(),
+        pinned_at: now,
+        permissions: permissions.clone(),
+        approved: [],
+        yanked: false,
+        evidence: [],
+        listing: .None,
+    })
+}
+
+/// Records a crossmatch. `commit` is the commit that was tested: evidence for any other commit is
+/// refused, and so is a second result for the same toolchain.
+pub fn Package.record(mut p: Package, version: str, commit: str, evidence: Evidence) fails { Refused } {
+    let i = at(p, version)?
+    if p.releases[i].commit != commit { fail Refused { why: "the crossmatch ran $commit, not the pinned commit" } }
+    if parse_version(evidence.toolchain).is_none() { fail Refused { why: "bad toolchain ${evidence.toolchain}" } }
+    if !p.needs_crossmatch(i, evidence.toolchain) { fail Refused { why: "no crossmatch is due for ${p.repo} $version" } }
+    p.releases[i].evidence.push(evidence.clone())
+}
+
+/// Puts `version` on offer.
+pub fn Package.list(mut p: Package, version: str, toolchain: str, now: u64, wait: u64) fails { Refused } {
+    let i = at(p, version)?
+    if p.status(i, toolchain, now, wait) != .Ready { fail Refused { why: "${p.repo} $version is not ready to list" } }
+    let compared_with = match p.baseline(version) {
+        .Some(b) => p.releases[b].version.clone(),
+        .None => "",
+    }
+    let listing = Listing {
+        commit: p.releases[i].commit.clone(),
+        permissions: p.releases[i].permissions.clone(),
+        compared_with,
+        listed_at: now,
+    }
+    p.releases[i].listing = .Some(listing)
+}
+
+/// Records that a person approved `commit`. They name the commit they read, so an approval made
+/// from a tag that has since moved is refused.
+pub fn Package.approve(mut p: Package, version: str, commit: str) fails { Refused } {
+    let i = at(p, version)?
+    if p.releases[i].commit != commit {
+        fail Refused { why: "you reviewed $commit, but ${p.repo} $version is pinned to ${p.releases[i].commit}" }
+    }
+    if p.releases[i].listing.is_some() { fail Refused { why: "${p.repo} $version is already listed" } }
+    if p.releases[i].yanked || p.opted_out { fail Refused { why: "${p.repo} $version can no longer be listed" } }
+    if p.releases[i].approved.contains(commit) { fail Refused { why: "already approved" } }
+    if p.added(i).is_empty() { fail Refused { why: "${p.repo} $version adds no permissions" } }
+    p.releases[i].approved.push(commit.clone())
+}
+
+/// Withdraws a release for good. Its record stays.
+pub fn Package.yank(mut p: Package, version: str) fails { Refused } {
+    let i = at(p, version)?
+    if p.releases[i].yanked { fail Refused { why: "already yanked" } }
+    p.releases[i].yanked = true
+}
+
+/// Stops new listings for good. Existing records stay.
+pub fn Package.opt_out(mut p: Package) fails { Refused } {
+    if p.opted_out { fail Refused { why: "already opted out" } }
+    p.opted_out = true
+}

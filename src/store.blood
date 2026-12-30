@@ -1,0 +1,98 @@
+/// The index on disk: one JSON file per package, `index/<owner>/<repo>.json`.
+namespace albumin
+
+pub const INDEX: str = "index"
+pub const CATALOG: str = "PACKAGES.md"
+
+pub fn path_of(repo: str) -> str { "$INDEX/$repo.json" }
+
+pub fn decode_package(text: str) -> Package fails { Refused } {
+    std.json.decode(text) catch { e => fail Refused { why: e.format_in(std.bytes.of_str(text)) } }
+}
+
+pub fn load(repo: str) -> Package needs { std.sys.Fs } fails { Refused } {
+    if !is_repo(repo) { fail Refused { why: "'$repo' is not owner/repo" } }
+    let text = std.sys.Fs.read_text(path_of(repo)) catch {
+        std.sys.IoError { .. } => fail Refused { why: "$repo is not in the index" },
+        std.Malformed { .. } => fail Refused { why: "${path_of(repo)} is not UTF-8" },
+    }
+    let p = decode_package(text)?
+    if p.repo != repo { fail Refused { why: "${path_of(repo)} describes ${p.repo}" } }
+    p
+}
+
+pub fn save(p: Package) needs { std.sys.Fs } fails { Refused } {
+    let path = path_of(p.repo)
+    let owner = p.repo.split("/")[0].clone()
+    let write = try {
+        std.sys.Fs.make_dir_all("$INDEX/$owner")?
+        std.sys.write_text(path, "${std.json.encode_pretty(p)}\n")?
+    }
+    if write is .Err(e) { fail Refused { why: "$path: ${e.kind}" } }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: $kind" } }
+}
+
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Refused } {
+    if !exists(dir)? { return [] }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$dir: $kind" } }
+    let out = [e.name.clone() for e in entries if !e.name.starts_with(".")]
+    out.sort()
+    out
+}
+
+/// Every package, by name.
+pub fn load_all() -> Vec<Package> needs { std.sys.Fs } fails { Refused } {
+    let out: Vec<Package> = []
+    for owner in names_in(INDEX)? {
+        for file in names_in("$INDEX/$owner")? {
+            if !file.ends_with(".json") { fail Refused { why: "$INDEX/$owner/$file does not belong in the index" } }
+            out.push(load("$owner/${file[0..file.len() - 5]}")?)
+        }
+    }
+    out
+}
+
+/// The newest version on offer.
+pub fn Package.newest(p: Package) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..p.releases.len() {
+        let r = p.releases[i]
+        if r.yanked || r.listing.is_none() { continue }
+        let better = match best {
+            .Some(b) => is_lower(p.releases[b].version, r.version),
+            .None => true,
+        }
+        if better { best = .Some(i) }
+    }
+    best
+}
+
+/// `PACKAGES.md`: what is on offer. It reports evidence and never calls a package safe.
+pub fn catalog(all: Vec<Package>) -> str {
+    let s = "# Packages\n\nWritten by `albumin`. A pass means a package's own tests passed on that Blood release. It does not mean the package is safe.\n\n| Package | Version | Permissions | Crossmatch | Install |\n|---|---|---|---|---|\n"
+    for p in all {
+        let .Some(i) = p.newest() else { continue }
+        let r = p.releases[i]
+        let permissions = if r.permissions.is_empty() { "none" } else { std.text.join(r.permissions, ", ") }
+        let tested = ""
+        if r.evidence.get_view(r.evidence.len() - 1) is .Some(e) { tested = "${e.verdict.word()} on ${e.toolchain}" }
+        s.push("| [${p.repo}](https://github.com/${p.repo}) | ${r.version} | $permissions | $tested | `${install_line(p, i)}` |\n")
+    }
+    s
+}
+
+pub fn Verdict.word(v: Verdict) -> str { match v { .Pass => "pass", .Fail => "fail" } }
+
+/// An ordinary Blood command, fixed to the commit that was tested.
+pub fn install_line(p: Package, i: u64) -> str {
+    "blood pkg add github:${p.repo}@${p.releases[i].commit} --name=${p.name}"
+}
+
+/// Rewrites `PACKAGES.md` from the index.
+pub fn save_catalog() needs { std.sys.Fs } fails { Refused } {
+    let text = catalog(load_all()?)
+    std.sys.write_text(CATALOG, text) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$CATALOG: $kind" } }
+}

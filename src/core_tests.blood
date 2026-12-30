@@ -1,0 +1,134 @@
+namespace albumin
+
+priv const C1: str = "1111111111111111111111111111111111111111"
+priv const C2: str = "2222222222222222222222222222222222222222"
+priv const T: str = "0.0.28"
+priv const WAIT: u64 = 100
+
+priv fn blank() -> Package {
+    Package { repo: "a/b", repo_id: 7, name: "b", category: "", contact: "", opted_out: false, releases: [] }
+}
+
+priv fn passed(toolchain: str) -> Evidence { Evidence { toolchain: toolchain.clone(), verdict: .Pass, url: "log" } }
+
+/// A package with 1.0.0 listed at time 100.
+priv fn listed(permissions: Vec<str>) -> Package fails { Refused } {
+    let p = blank()
+    p.pin("1.0.0", C1, permissions, 0)?
+    p.record("1.0.0", C1, passed(T))?
+    if !permissions.is_empty() { p.approve("1.0.0", C1)? }
+    p.list("1.0.0", T, 100, WAIT)?
+    p
+}
+
+priv fn why(r: Result<(), Refused>) -> str {
+    match r { .Ok(_) => "", .Err(e) => e.why.clone() }
+}
+
+test "versions compare by number and reject anything else" {
+    assert is_lower("0.9.0", "0.10.0")
+    assert !is_lower("1.0.0", "1.0.0")
+    for bad in ["1.0", "1.0.0-rc1", "01.0.0", "1..0", "v1.0.0", "1.0.0;ls", ""] {
+        assert parse_version(bad).is_none()
+    }
+}
+
+test "a release without permissions lists itself after the wait" {
+    let p = blank()
+    p.pin("1.0.0", C1, [], 0)?
+    assert p.status(0, T, 0, WAIT) == .Untested
+    p.record("1.0.0", C1, passed(T))?
+    assert p.status(0, T, 99, WAIT) == .Waiting { until: 100 }
+    assert !why(try p.list("1.0.0", T, 99, WAIT)).is_empty()
+    p.list("1.0.0", T, 100, WAIT)?
+    assert p.status(0, T, 100, WAIT) == .Listed
+    assert p.broken(WAIT) is .None
+}
+
+test "a first release that asks for a permission needs a person" {
+    let p = blank()
+    p.pin("1.0.0", C1, ["Net"], 0)?
+    p.record("1.0.0", C1, passed(T))?
+    assert p.status(0, T, 100, WAIT) == .NeedsReview { added: ["Net"] }
+    p.approve("1.0.0", C1)?
+    assert p.status(0, T, 100, WAIT) == .Ready
+}
+
+test "an approval of another commit is refused" {
+    let p = blank()
+    p.pin("1.0.0", C1, ["Net"], 0)?
+    assert why(try p.approve("1.0.0", C2)).contains("is pinned to $C1")
+}
+
+test "an update that adds a permission waits, and one that does not goes through" {
+    let p = listed(["Fs"])?
+    p.pin("1.1.0", C2, ["Fs"], 0)?
+    p.record("1.1.0", C2, passed(T))?
+    assert p.status(1, T, 100, WAIT) == .Ready
+    p.pin("1.2.0", C2, ["Fs", "Net"], 0)?
+    p.record("1.2.0", C2, passed(T))?
+    assert p.status(2, T, 100, WAIT) == .NeedsReview { added: ["Net"] }
+}
+
+test "a yanked version is no baseline" {
+    let p = listed(["Net"])?
+    p.yank("1.0.0")?
+    p.pin("1.0.1", C2, ["Net"], 0)?
+    assert p.added(1) == ["Net"]
+}
+
+test "evidence for a moved tag is refused" {
+    let p = blank()
+    p.pin("1.0.0", C1, [], 0)?
+    assert why(try p.record("1.0.0", C2, passed(T))).contains("not the pinned commit")
+    assert !why(try p.pin("1.0.0", C2, [], 0)).is_empty()
+}
+
+test "a pass on an old toolchain does not list, and a listed release is tested again" {
+    let p = blank()
+    p.pin("1.0.0", C1, [], 0)?
+    p.record("1.0.0", C1, passed(T))?
+    assert p.status(0, "0.0.29", 100, WAIT) == .Untested
+    let q = listed([])?
+    assert !q.needs_crossmatch(0, T)
+    assert q.needs_crossmatch(0, "0.0.29")
+}
+
+test "opting out stops new listings and keeps old ones" {
+    let p = listed([])?
+    p.pin("1.1.0", C2, [], 0)?
+    p.record("1.1.0", C2, passed(T))?
+    p.opt_out()?
+    assert p.status(1, T, 100, WAIT) == .OptedOut
+    assert p.status(0, T, 100, WAIT) == .Listed
+    assert !why(try p.pin("2.0.0", C2, [], 0)).is_empty()
+}
+
+test "the audit catches hand-edited records" {
+    let good = listed(["Net"])?
+    assert good.broken(WAIT) is .None
+    let p = good.clone()
+    p.releases[0].approved = []
+    assert (p.broken(WAIT) ?? "").contains("without an approval")
+    let q = good.clone()
+    q.releases[0].evidence = []
+    assert (q.broken(WAIT) ?? "").contains("without a passing crossmatch")
+    assert (q.rewrites(good) ?? "").contains("record was removed")
+    let r = good.clone()
+    r.releases[0].commit = C2
+    assert (r.broken(WAIT) ?? "").contains("not pinned")
+    assert (r.rewrites(good) ?? "").contains("pin was changed")
+    let s = good.clone()
+    s.yank("1.0.0")?
+    assert (good.rewrites(s) ?? "").contains("yank undone")
+    assert s.rewrites(good) is .None
+}
+
+test "the audit guards the repository ID" {
+    let good = listed([])?
+    let p = good.clone()
+    p.repo_id = 8
+    assert (p.rewrites(good) ?? "").contains("ID was changed")
+    p.repo_id = 0
+    assert (p.broken(WAIT) ?? "").contains("no repository ID")
+}
