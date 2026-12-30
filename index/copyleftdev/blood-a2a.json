@@ -5,5 +5,16 @@
   "category": "networking",
   "contact": "",
   "opted_out": false,
-  "releases": []
+  "releases": [
+    {
+      "version": "0.1.0",
+      "commit": "12f4f8810916790290c450c11ace469dbe5bcec8",
+      "pinned_at": 1798670517,
+      "permissions": [],
+      "approved": [],
+      "yanked": false,
+      "evidence": [],
+      "listing": null
+    }
+  ]
 }

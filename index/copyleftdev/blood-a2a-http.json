@@ -5,5 +5,23 @@
   "category": "networking",
   "contact": "",
   "opted_out": false,
-  "releases": []
+  "releases": [
+    {
+      "version": "0.1.0",
+      "commit": "56a99ebe79b6acc2bbf7fcd09640b28f19cf8edc",
+      "pinned_at": 1798670516,
+      "permissions": [
+        "Clock",
+        "Fs",
+        "Net",
+        "Process",
+        "Random",
+        "Scheduler"
+      ],
+      "approved": [],
+      "yanked": false,
+      "evidence": [],
+      "listing": null
+    }
+  ]
 }
